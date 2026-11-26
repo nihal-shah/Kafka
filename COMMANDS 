@@ -1,0 +1,33 @@
+./kafka-topics.sh --bootstrap-server localhost:9092 --create --topic orders --partitions 3 --replication-factor 1
+
+./kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic orders
+
+./kafka-console-producer.sh --bootstrap-server localhost:9092 --topic orders --property parse.key=true --property key.separator=:
+
+./kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --from-beginning --formatter-property print.key=true --formatter-property print.partition=true --formatter-property print.offset=true
+
+./kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --group kitchen --formatter-property print.key=true --formatter-property print.partition=true --formatter-property print.offset=true
+
+./kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group kitchen
+
+./kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group kitchen --members --verbose
+
+./kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --group analytics --from-beginning --formatter-property print.key=true --formatter-property print.partition=true --formatter-property print.offset=true
+
+./kafka-console-producer.sh --bootstrap-server localhost:9092 --topic orders --producer-property linger.ms=5000 --producer-property batch.size=16384
+
+./kafka-configs.sh --bootstrap-server localhost:9092 --alter --entity-type topics --entity-name orders --add-config min.insync.replicas=2
+
+./kafka-configs.sh --bootstrap-server localhost:9092 --alter --entity-type topics --entity-name orders --delete-config min.insync.replicas
+
+./kafka-producer-perf-test.sh --topic perf --num-records 200000 --record-size 200 --throughput -1 --producer-props bootstrap.servers=localhost:9092 linger.ms=0 batch.size=1024
+
+./kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --group idlab --consumer-property client.id=kitchen-1
+
+./kafka-configs.sh --bootstrap-server localhost:9092 --alter --entity-type clients --entity-name slow-client --add-config producer_byte_rate=102400
+
+docker rm -f kafka
+
+docker compose up -d
+
+./kafka-leader-election.sh --bootstrap-server kafka-1:19092 --election-type preferred --topic orders --partition 2

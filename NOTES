@@ -1,0 +1,184 @@
+CURRENT-OFFSET is the next offset the group will read, and LOG-END-OFFSET is the next offset to be written.
+LAG = LOG-END-OFFSET minus CURRENT-OFFSET. Lag 0 means the group is fully caught up. In production, rising lag means consumers can’t keep up, and it’s one of the most watched metrics.
+
+auto.offset.reset
+It only applies when the group has no valid committed offset: either it’s a brand-new group, or its saved offset no longer exists (for example, the old messages were deleted by retention).
+|Value               |   Behavior                                    |   Real-life picture                                                                 |
+|latest (default)    |	Start from the end, see only new messages	 |   Joining a live cricket commentary mid-match: you hear only what happens from now  |  
+|earliest            |   Start from the beginning of what’s retained |   Watching a series from episode 1                                                  |  
+|none                |   Throw an error	                             |   A strict librarian: “You have no bookmark, so I won’t guess”                      | 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------|
+When to use which:
+Analytics or a data lake loader: earliest, because it must not miss history.
+A live alerting dashboard: latest, because old events are irrelevant.
+Important detail: once the group has committed offsets, this setting is ignored. The group resumes from its bookmark. That’s why --from-beginning on the console consumer (which sets earliest) did nothing for your kitchen group on later runs.
+
+num.partitions (default 1): the partition count for topics created without a number. Default 1 means no parallelism, so set it deliberately.
+
+auto.create.topics.enable (default true): a producer writing to a non-existent topic creates it. Convenient for learning, but in production it’s usually turned off, because one typo like ordres silently creates a junk topic.
+
+min.insync.replicas (you saw it as 1): the minimum number of copies that must be in sync for a write to be accepted when the producer uses acks=all. With replication factor 3 and min.insync.replicas=2, every message is on at least 2 brokers before it’s confirmed. That is the standard production setup for “no data loss.”
+
+min.insync.replicas only has teeth when the producer uses acks=all. With acks=1 (leader only) or acks=0 (fire and forget), the setting is ignored. These two settings work as a pair:
+acks=all means “wait for the ISR to confirm.”
+min.insync.replicas=2 means “the ISR must have at least 2 members, or refuse.”
+
+acks is a producer setting, not the ISR check. Two settings work together, owned by different sides:
+acks (producer): how many confirmations the producer demands before it counts a send as successful.
+min.insync.replicas (broker/topic): the minimum ISR size the broker needs before it accepts a write at all when acks=all.
+---------------------------------------------------------------------------------------------------------------------
+|acks           |Producer waits for                             |Risk                                               |
+|0              |Nothing (fire and forget)	                    |Message can vanish silently                        |
+|1              |The leader only	                            |Lost if the leader dies before followers copy it   |
+|all(default)   |The full ISR (subject to min.insync.replicas)	|Slowest, safest                                    |
+---------------------------------------------------------------------------------------------------------------------
+
+linger.ms is how long the producer is willing to wait for more messages before sending a partly filled batch. Back to the postman: with linger.ms=0 he leaves the moment he has one letter. With linger.ms=10, he waits up to 10 ms to see if more letters arrive, then goes.
+-----------------------------------------------------------------------------------------------------------------------------
+|Setting	          |  Behavior	                     |   Result                                                         |
+|linger.ms=0	      |  Send immediately	             |   Lowest latency, but many small batches and more network trips  |
+|linger.ms=10-100     |  Wait a little to collect more	 |   Fuller batches, higher throughput, slightly higher latency     |
+-----------------------------------------------------------------------------------------------------------------------------
+
+batch.size is how long we can wait until the bath size is equal to batch.size. 
+note that if either of linger.ms or batch.size get true we will send the message from producer to brocker.
+
+enable.idempotence
+Idempotent means doing the same operation many times gives the same result as doing it once. Pressing the “lift down” button five times still calls the lift once.
+The problem: you saw earlier that a producer retries when the ack is lost, and a retry can write the same batch twice. Idempotence prevents that.
+How it works:
+When the producer starts, it asks the broker for a Producer ID (PID). This is the step your error mentioned (“acquire idempotence PID”), and that’s why it showed up here.
+For each partition, the producer numbers its batches 0, 1, 2, ...
+The broker remembers the last number it accepted from each PID. If a retried batch arrives with a number it has already stored, it discards the duplicate and still replies “success”.
+The picture is a cheque book: every cheque has a serial number, so if the bank sees cheque #57 presented twice, it pays once and rejects the second.
+What it guarantees:
+No duplicates caused by producer retries.
+Correct order within a partition, even when retries happen.
+What it doesn’t guarantee:
+It works only within one producer session. If your app crashes and restarts, it gets a new PID, and duplicates across restarts are possible.
+It can’t catch duplicates your own code creates. If you call produce() twice with the same data, those are two separate messages. also the acks must be set to all when enable.idempotence is set to true.
+
+produce() is non-blocking. It adds the message to the in-memory buffer
+
+flush() blocks your script until every buffered message has been delivered (or has failed), and it fires the on_delivery callbacks along the way.
+
+request.timeout.ms (default 30 s): how long the producer waits for the response to one request before treating it as failed and retrying.
+retries: effectively unlimited by default, so delivery.timeout.ms is what actually ends the retrying.
+retry.backoff.ms: the pause between retries.
+
+max.in.flight.requests.per.connection
+The number of requests the producer may have sent but not yet acknowledged on one connection (default 5).
+
+Retriable vs. non-retriable errors
+Retriable errors are temporary, such as NotEnoughReplicas or a leader election in progress. The producer retries on its own.
+Non-retriable errors will never succeed no matter how often you retry, such as MessageSizeTooLarge. They go straight to your on_delivery callback, so always check err there. Ignoring it is how data silently gets lost.
+
+buffer.memory and max.block.ms become queue.buffering.max.kbytes and a BufferError
+so buffer.memory is Total memory for messages waiting to be sent (default 32 MB). Acts: the broker is slow, so the buffer fills. Doesn’t act: when the producer sends faster than it produces. max.block.ms is How long produce() waits for buffer space before raising an error (default 60 s). Java only.	Acts: Java send() with a full buffer. Doesn’t act: in Python, which raises BufferError immediately.
+
+Java: max.request.size. Python: message.max.bytes	
+max.request.size is Largest message (and request) the producer will send. Default 1 MB.	If max.request.size is not upheld, the message is not sent at all. The producer rejects it on its own machine and it never leaves. The error is non-retriable, so retrying can’t help. That is what your Lab 6 showed (2 MB message, instant MSG_SIZE_TOO_LARGE error). it is for producer
+message.max.bytes is Largest batch the broker accepts, for all topics. Default about 1 MB. it is for broker
+
+max.message.bytes	
+The same limit as message.max.bytes, but for one topic only. It overrides the broker default.
+
+replica.fetch.max.bytes	
+How much a follower copies from the leader per fetch. In current versions this is a soft limit. it act in Replication traffic between brokers.	
+
+YMAL File
+services: the three containers (kafka-1, kafka-2, kafka-3). Each one is a broker.
+x-kafka-common (at the top): settings shared by all three. This is just a copy-paste saver. <<: *kafka-common means "start from the shared settings", and each broker then overrides only what differs.
+environment: Kafka settings written as environment variables. The rule is simple: KAFKA_NODE_ID is the node.id config, KAFKA_PROCESS_ROLES is process.roles, and so on.
+The three listeners in the file:
+INTERNAL (19092): brokers talk to each other here, using the container names (kafka-1). It is also why we ran commands with --bootstrap-server kafka-1:19092 from inside the container.
+EXTERNAL (9092/9094/9096): your laptop's Python scripts use these.
+CONTROLLER (9093): the controllers' private channel.
+
+subscribe: join the group and say which topic you want. Kafka assigns your partitions.
+
+poll() returns one message at a time. Internally the client fetches batches from the broker into a local queue, but poll() hands you one message per call and the next run continues from the next message.
+
+session.timeout.ms is a rule applied by the broker: if no heartbeat arrives for that long, the broker declares the member dead and removes it from the group. Background thread sends heartbeats which is watched by session.timeout.ms.
+
+When max.poll.interval.ms passes without a poll() call, the consumer member is removed, here member means a process of consumer object which get create when we call the poll, The next poll() call rejoins the group and gets a new member ID. max.poll.interval.ms does not measure the time since your last message. It measures the time between two consecutive poll() calls.
+
+heartbeat.interval.ms: sends heartbeats from a background thread every heartbeat.interval.ms
+
+lifecycle when using session.timeout.ms, max.poll.interval.ms and heartbeat.interval.ms
+so suppose this is the code
+
+c = Consumer({
+    "bootstrap.servers": "localhost:9092",
+    "group.id": "grp-stuck",
+    "auto.offset.reset": "earliest",
+    "enable.auto.commit": False,
+    "session.timeout.ms": 10000,
+    "heartbeat.interval.ms": 2000,
+    "max.poll.interval.ms": 60000,
+})
+c.subscribe(["orders"])
+
+while True:
+    msg = c.poll(1.0)
+    if msg is None:
+        continue
+    if msg.error():
+        print("ERROR:", msg.error())
+        continue
+    print("got", msg.value(), "- now sleeping 30s (simulating slow work)")
+    time.sleep(70)
+    c.commit(msg)
+
+then What happened in each cycle
+poll() returned e, and the code started the 70-second sleep.
+At 60 seconds the limit passed, and the client logged leaving group, the actual message
+%4|1794630320.668|MAXPOLL|rdkafka#consumer-1| [thrd:main]: Application maximum poll interval (60000ms) exceeded by 49ms (adjust max.poll.interval.ms for long-running message processing): leaving group
+At 70 seconds the sleep ended and the code reached c.commit(msg), the actual message
+ERROR: KafkaError{code=_MAX_POLL_EXCEEDED,val=-147,str="Application maximum poll interval (60000ms) exceeded by 49ms"}
+.The offset never advanced, because e was delivered again on the next cycle.
+The next poll() reported _MAX_POLL_EXCEEDED, rejoined the group, and fetched e again from the old bookmark.
+
+the consumer commits offsets on a timer, every auto.commit.interval.ms (5 seconds by default).
+
+In Java, max.poll.records limits how many messages one poll() returns. The Python client's poll() already returns one message, so the lever there is consume(num_messages=N), which returns up to N messages at once. The total time between two polls is roughly N times the processing time per message, and that total is what max.poll.interval.ms watches.
+
+c.assignment() returns the list of partitions this consumer currently owns.
+c.pause(partitions) tells the client: "stop handing me messages from these partitions for now." Only message delivery stops. You stay in the group, heartbeats continue, and poll() still works. It just returns None for paused partitions, even if unread messages are waiting on the broker.
+c.resume(partitions) reverses it, and messages flow again from where you left off. Nothing is skipped or lost.
+
+The consumer keeps two separate bookmarks:
+-----------------------------------------------------------------------------------------------------------------------------
+|Bookmark                           |	Where it lives                          |	Moves when                              |
+|Position (next offset to fetch)    |	In your program's memory	            |   Every time poll() hands you a message   |
+|Committed offset                   |	In Kafka (the group's saved bookmark)	|    Only when you commit                   |
+-----------------------------------------------------------------------------------------------------------------------------
+in code
+print("position :", [(p.partition, p.offset) for p in c.position(c.assignment())])
+print("committed:", [(p.partition, p.offset) for p in c.committed(c.assignment())])
+
+Kafka stores one number per partition, not a mark per message. Committing a message at offset N saves N+1, which means "everything before N+1 is done." So if messages 2 to 5 are in the same partition as the 6th, they are silently counted as done, even though they were never processed. That is data loss, and it's the worst form of this bug.
+
+assign() instead of subscribe(): you pick the partition and starting offset yourself. There is no group management, so no rebalancing and no waiting for other members. This is a standalone consumer.The consumer doesn't join the group, doesn't ask for an assignment, and never takes part in rebalances. It just starts reading the partition you named.
+TopicPartition("orders", 2, 0): topic, partition, offset to start from.
+in code
+c.assign([TopicPartition("orders", 2, 0)]) 
+-------------------------------------------------------------------------------------------------------------------------
+|	                                    |   subscribe()	                        |   assign()                            |
+|Partitions chosen by	                |   Kafka (group)	                    |   You                                 |
+|Rebalancing	                        |   Yes	                                |   None                                |
+|If the consumer dies	                |   Another member takes over	        |   Nobody, unless you restart it       |
+|Two consumers on the same partition	|   Prevented (one owner per partition)	|   Allowed, so both read the same data |
+-------------------------------------------------------------------------------------------------------------------------
+
+assign() picks the offset when you by createing a new member of the conusmer. seek() moves the position of a member consumer that is already running, for example "jump back to the beginning of partition 2 after processing a few messages".
+c.seek(TopicPartition("orders", 2, 1))
+
+fetch.min.bytes: The broker waits until at least this much data is ready. it counts the whole response, not one message.
+
+fetch.max.wait.ms, in java and fetch.wait.max.ms in python: The longest the broker holds a fetch open waiting for fetch.min.bytes. The timer starts when the fetch request arrives.
+
+max.partition.fetch.bytes: Most data returned per partition per fetch (default 1 MB).
+
+fetch.max.bytes: Most data returned in one fetch across all partitions (default ~50 MB). the total across partitions.
+
