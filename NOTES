@@ -70,8 +70,8 @@ max.in.flight.requests.per.connection
 The number of requests the producer may have sent but not yet acknowledged on one connection (default 5).
 
 Retriable vs. non-retriable errors
-Retriable errors are temporary, such as NotEnoughReplicas or a leader election in progress. The producer retries on its own.
-Non-retriable errors will never succeed no matter how often you retry, such as MessageSizeTooLarge. They go straight to your on_delivery callback, so always check err there. Ignoring it is how data silently gets lost.
+Retriable errors are temporary, such as NotEnoughReplicas or a leader election in progress. The producer retries on its own. example of retriable error is NotEnoughReplicas
+Non-retriable errors will never succeed no matter how often you retry, such as MessageSizeTooLarge. They go straight to your on_delivery callback, so always check err there. Ignoring it is how data silently gets lost. example of non retriable error is MessageSizeTooLarge
 
 buffer.memory and max.block.ms become queue.buffering.max.kbytes and a BufferError
 so buffer.memory is Total memory for messages waiting to be sent (default 32 MB). Acts: the broker is slow, so the buffer fills. Doesn’t act: when the producer sends faster than it produces. max.block.ms is How long produce() waits for buffer space before raising an error (default 60 s). Java only.	Acts: Java send() with a full buffer. Doesn’t act: in Python, which raises BufferError immediately.
@@ -142,6 +142,8 @@ The next poll() reported _MAX_POLL_EXCEEDED, rejoined the group, and fetched e a
 the consumer commits offsets on a timer, every auto.commit.interval.ms (5 seconds by default).
 
 In Java, max.poll.records limits how many messages one poll() returns. The Python client's poll() already returns one message, so the lever there is consume(num_messages=N), which returns up to N messages at once. The total time between two polls is roughly N times the processing time per message, and that total is what max.poll.interval.ms watches.
+example of using consume method
+c.consume(num_messages=n, timeout=1.0)
 
 c.assignment() returns the list of partitions this consumer currently owns.
 c.pause(partitions) tells the client: "stop handing me messages from these partitions for now." Only message delivery stops. You stay in the group, heartbeats continue, and poll() still works. It just returns None for paused partitions, even if unread messages are waiting on the broker.
@@ -157,6 +159,9 @@ in code
 print("position :", [(p.partition, p.offset) for p in c.position(c.assignment())])
 print("committed:", [(p.partition, p.offset) for p in c.committed(c.assignment())])
 
+there are certain special value for the offset which are defined in the library 
+-1001 means this consumer never read from them, so they have no position yet,-2 for "beginning", -1 for "end",-1000 meaning "use the group's committed offset")
+
 Kafka stores one number per partition, not a mark per message. Committing a message at offset N saves N+1, which means "everything before N+1 is done." So if messages 2 to 5 are in the same partition as the 6th, they are silently counted as done, even though they were never processed. That is data loss, and it's the worst form of this bug.
 
 assign() instead of subscribe(): you pick the partition and starting offset yourself. There is no group management, so no rebalancing and no waiting for other members. This is a standalone consumer.The consumer doesn't join the group, doesn't ask for an assignment, and never takes part in rebalances. It just starts reading the partition you named.
@@ -170,7 +175,6 @@ c.assign([TopicPartition("orders", 2, 0)])
 |If the consumer dies	                |   Another member takes over	        |   Nobody, unless you restart it       |
 |Two consumers on the same partition	|   Prevented (one owner per partition)	|   Allowed, so both read the same data |
 -------------------------------------------------------------------------------------------------------------------------
-
 assign() picks the offset when you by createing a new member of the conusmer. seek() moves the position of a member consumer that is already running, for example "jump back to the beginning of partition 2 after processing a few messages".
 c.seek(TopicPartition("orders", 2, 1))
 
@@ -181,4 +185,21 @@ fetch.max.wait.ms, in java and fetch.wait.max.ms in python: The longest the brok
 max.partition.fetch.bytes: Most data returned per partition per fetch (default 1 MB).
 
 fetch.max.bytes: Most data returned in one fetch across all partitions (default ~50 MB). the total across partitions.
+
+auto.leader.rebalance.enable check will spread leaders out again within a few minutes, or you can force it with the kafka-leader-election.sh as shown in the command below
+./kafka-leader-election.sh --bootstrap-server kafka-1:19092 --election-type preferred --topic orders --partition 2
+
+c.commit(msg) tells Kafka "this group has finished everything up to and including this message." Kafka stores that in an internal topic, which is why the bookmark belongs to the group and survives consumer restarts.
+
+on_assign runs when partitions are given to this consumer.
+on_revoke runs when partitions are taken away from the consumer.
+both the function uses 2 parameter the first one is the consumer it self. and the second one is a list of partitions affected by this event. Each item is a TopicPartition holding the topic, the partition number, and an offset.
+syntax of attaching the call back to the consumer
+c.subscribe(["orders"], on_assign=on_assign, on_revoke=on_revoke)
+methods of those callbacks
+def on_assign(c, parts):
+    print(time.strftime("%H:%M:%S"), name, "ASSIGNED:", sorted(p.partition for p in parts))
+
+def on_revoke(c, parts):
+    print(time.strftime("%H:%M:%S"), name, "REVOKED :", sorted(p.partition for p in parts))
 
